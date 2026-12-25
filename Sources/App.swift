@@ -11,7 +11,7 @@ let themes: [String: Color] = ["Clay": rgb(0xd9714f), "Ocean": rgb(0x1e6fd9), "F
 
 let toolSymbols = ["back": "chevron.backward", "forward": "chevron.forward", "home": "house", "tabs": "square.on.square",
     "menu": "ellipsis", "bookmarks": "books.vertical", "history": "clock", "extensions": "puzzlepiece.extension",
-    "newtab": "plus", "reload": "arrow.clockwise"]
+    "newtab": "plus", "share": "square.and.arrow.up", "downloads": "arrow.down.circle", "reload": "arrow.clockwise"]
 let defaultTools = "back,forward,home,tabs,menu"
 
 @main struct LumenApp: App {
@@ -38,13 +38,17 @@ struct Popup: UIViewControllerRepresentable, Identifiable {
     func updateUIViewController(_ c: UIViewController, context: Context) {}
 }
 
-enum Screen: String, Identifiable { case tabs, menu, settings, bookmarks, history, extensions; var id: String { rawValue } }
+enum Screen: String, Identifiable { case tabs, menu, settings, bookmarks, history, extensions, downloads; var id: String { rawValue } }
 
 struct ContentView: View {
     @State private var browser = Browser()
     @State private var text = ""
     @State private var screen: Screen?
     @State private var importing = false
+    @State private var adding = false
+    @State private var newLink = ""
+    @AppStorage("frequent") private var showFrequent = true
+    @AppStorage("tabList") private var tabList = false
     @AppStorage("tools") private var tools = defaultTools
     @AppStorage("theme") private var theme = "Clay"
     @FocusState private var typing: Bool
@@ -64,15 +68,26 @@ struct ContentView: View {
         }
         .onChange(of: tab.url) { if !typing { text = tab.url?.absoluteString ?? "" } }
         .onChange(of: tab.id) { text = tab.home ? "" : tab.url?.absoluteString ?? "" }
+        .alert("Add bookmark", isPresented: $adding) {
+            TextField("example.com", text: $newLink).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Add") {
+                if let url = URL(string: newLink.contains("://") ? newLink : "https://" + newLink), let host = url.host() {
+                    browser.bookmarks.append(Page(title: host, url: url))
+                }
+                newLink = ""
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .sheet(item: $screen) { s in
-            switch s {
+            Group { switch s {
+            case .downloads: DownloadsView()
             case .tabs: tabsView
             case .menu: menu.presentationDetents([.medium])
             case .settings: SettingsView(browser: browser)
             case .bookmarks: pages("Bookmarks")
             case .history: pages("History")
             case .extensions: ExtensionsView(browser: browser) { screen = nil; importing = true }
-            }
+            } }.modifier(Themed())
         }
         .sheet(item: Binding(get: { screen == nil ? browser.popup : nil }, set: { browser.popup = $0 })) { $0 }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.zip, UTType(filenameExtension: "crx")!]) { result in
@@ -108,7 +123,11 @@ struct ContentView: View {
             .padding(12).background(.quaternary, in: Capsule())
             HStack {
                 ForEach(tools.split(separator: ",").map(String.init), id: \.self) { tool in
-                    icon(toolSymbols[tool] ?? "questionmark") { run(tool) }
+                    if tool == "share", let url = tab.url, !tab.home {
+                        ShareLink(item: url) { Image(systemName: toolSymbols[tool]!).font(.title3.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36) }
+                    } else {
+                        icon(toolSymbols[tool] ?? "questionmark") { run(tool) }
+                    }
                 }
             }
         }
@@ -152,8 +171,15 @@ struct ContentView: View {
                     ForEach(browser.bookmarks.prefix(8), id: \.self) { page in
                         tile(page.title, "bookmark.fill") { browser.go(page.url.absoluteString) }
                     }
+                    tile("Add", "plus") { adding = true }
                     tile("Bookmarks", "books.vertical") { screen = .bookmarks }
                     tile("History", "clock") { screen = .history }
+                }
+                if showFrequent && !browser.frequent.isEmpty {
+                    Text("Often visited").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
+                        ForEach(browser.frequent, id: \.self) { page in tile(page.title, "globe") { browser.go(page.url.absoluteString) } }
+                    }
                 }
             }.padding()
         }
@@ -173,7 +199,12 @@ struct ContentView: View {
 
     // Stacked cards like Arc Search: swipe a card left to close it
     private var tabsView: some View {
-        ScrollView {
+        Group { if tabList {
+            List(browser.tabs) { t in
+                Button((t.isPrivate ? "🕶 " : "") + (t.home ? "Home" : t.title)) { browser.current = t; screen = nil }
+                    .swipeActions { Button("Close", role: .destructive) { browser.close(t) } }
+            }
+        } else { ScrollView {
             VStack(spacing: -110) {
                 ForEach(browser.tabs) { t in
                     TabCard(tab: t) { browser.current = t; screen = nil } close: { browser.close(t) }
@@ -181,6 +212,7 @@ struct ContentView: View {
             }.padding()
         }
         .defaultScrollAnchor(.bottom)
+        } }
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button { browser.newTab(isPrivate: true); screen = nil } label: { Image(systemName: "eyeglasses") }
@@ -189,6 +221,7 @@ struct ContentView: View {
                     Image(systemName: "plus").font(.title.bold()).padding(18).background(.tint, in: Circle()).foregroundStyle(.white)
                 }
                 Spacer()
+                Button { tabList.toggle() } label: { Image(systemName: tabList ? "square.stack" : "list.bullet") }
                 Button("Done") { screen = nil }
             }.padding(.horizontal, 32)
         }
@@ -210,6 +243,7 @@ struct ContentView: View {
                     Task { try? await Task.sleep(for: .seconds(0.6)); importing = true }
                 }
                 tile("Extensions", "puzzlepiece.extension") { screen = .extensions }
+                tile("Downloads", "arrow.down.circle") { screen = .downloads }
                 tile("Settings", "gearshape") { screen = .settings }
             }.padding()
             if let url = tab.url, !tab.home { ShareLink("Share page", item: url) }
@@ -260,6 +294,9 @@ struct SettingsView: View {
     @State private var key = Keychain.get("apiKey")
     @AppStorage("auto") private var auto = false
     @AppStorage("ads") private var ads = true
+    @AppStorage("engine") private var engine = "Google"
+    @AppStorage("frequent") private var frequent = true
+    @State private var importing = false
     @AppStorage("tools") private var tools = defaultTools
     @AppStorage("provider") private var provider = "Claude"
     @State private var geminiKey = Keychain.get("geminiKey")
@@ -267,13 +304,11 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Appearance") {
-                    Picker("Mode", selection: $look) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) } }
-                    Picker("Theme and app icon", selection: $theme) {
-                        ForEach(themes.keys.sorted(), id: \.self) { name in
-                            Label(name, systemImage: "circle.fill").tint(themes[name])
-                        }
-                    }.pickerStyle(.inline)
+                Section {
+                    NavigationLink("Themes") { ThemesView() }
+                    Picker("Search engine", selection: $engine) { ForEach(engines.keys.sorted(), id: \.self) { Text($0) } }
+                    Toggle("Often visited sites on home", isOn: $frequent)
+                    Button("Import bookmarks (.html)") { importing = true }
                 }
                 Section("Toolbar") { NavigationLink("Customise buttons") { ToolbarSettings(tools: $tools) } }
                 Section("AI overview") {
@@ -295,9 +330,10 @@ struct SettingsView: View {
                 }
             }.navigationTitle("Settings")
         }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.html]) { if let url = try? $0.get() { browser.importBookmarks(url) } }
+        .alert(browser.message ?? "", isPresented: Binding(get: { browser.message != nil }, set: { _ in browser.message = nil })) {}
         .onChange(of: key) { Keychain.set("apiKey", key) }
         .onChange(of: geminiKey) { Keychain.set("geminiKey", geminiKey) }
-        .onChange(of: theme) { UIApplication.shared.setAlternateIconName(theme == "Clay" ? nil : theme) }
     }
 }
 

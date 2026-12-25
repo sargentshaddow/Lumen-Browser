@@ -36,7 +36,16 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
                    webView.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } }]
     }
 
-        func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        // The Web Store only shows its real pages to desktop browsers
+    func setAgent(for url: URL?) {
+        webView.customUserAgent = url?.host() == "chromewebstore.google.com"
+            ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36" : nil
+    }
+    func webView(_ w: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if action.targetFrame?.isMainFrame == true { setAgent(for: action.request.url) }
+        return action.shouldPerformDownload ? .download : .allow
+    }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         Task { await showOverview() }
         if !isPrivate, let url { browser?.record(Page(title: title, url: url)) }
     }
@@ -120,16 +129,20 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
         if t.contains("://") { url = URL(string: t) }
         else if t.contains("."), !t.contains(" ") { url = URL(string: "https://" + t) }
         if url == nil {
-            var c = URLComponents(string: "https://www.google.com/search")!
-            // udm=14 is Google's plain "Web" results, without the AI Overview
-            c.queryItems = [.init(name: "q", value: t), .init(name: "udm", value: "14")]
-            url = c.url
+            let engine = engines[UserDefaults.standard.string(forKey: "engine") ?? "Google"] ?? engines["Google"]!
+            let q = t.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+            url = URL(string: engine + q)
         }
         current.home = false
+        current.setAgent(for: url)
         current.webView.load(URLRequest(url: url!))
     }
 
-    func record(_ page: Page) { history = Array(([page] + history.filter { $0.url != page.url }).prefix(200)) }
+    func record(_ page: Page) {
+        var visits = UserDefaults.standard.dictionary(forKey: "visits") as? [String: Int] ?? [:]
+        visits[page.url.absoluteString, default: 0] += 1
+        UserDefaults.standard.set(visits, forKey: "visits")
+        history = Array(([page] + history.filter { $0.url != page.url }).prefix(200)) }
 
     static func load(_ key: String) -> [Page] {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Page].self, from: $0) } ?? []

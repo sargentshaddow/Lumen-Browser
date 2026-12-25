@@ -3,7 +3,7 @@ import WebKit
 extension Tab {
     // Puts Claude's card at the top of Google results, where the AI Overview usually sits
     func showOverview(ask: Bool = false) async {
-        guard let url = webView.url, ["www.google.com", "www.google.com.au"].contains(url.host() ?? ""), url.path == "/search",
+        guard let url = webView.url, ["www.google.com", "www.google.com.au", "duckduckgo.com", "www.bing.com", "search.brave.com", "www.ecosia.org"].contains(url.host() ?? ""), ["/", "/search"].contains(url.path),
               let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "q" })?.value else { return }
         let gemini = UserDefaults.standard.string(forKey: "provider") == "Gemini"
@@ -25,15 +25,15 @@ extension Tab {
           const at = document.getElementById('rcnt') || document.getElementById('main') || document.body;
           at.prepend(c);
         }
-        c.style.cssText = 'margin:12px;padding:16px;border-radius:18px;border:1px solid #d9775766;background:#d9775718;font:16px/1.5 -apple-system;white-space:pre-wrap';
+        c.style.cssText = 'margin:12px;padding:16px;border-radius:18px;border:1px solid ' + hex + '66;background:' + hex + '18;font:16px/1.5 -apple-system;white-space:pre-wrap';
         c.textContent = '✳︎ ' + name + ' overview';
         const p = document.createElement(button ? 'button' : 'div');
         p.textContent = button ? 'Show overview' : text;
-        p.style.cssText = button ? 'display:block;margin-top:8px;padding:8px 16px;border:0;border-radius:20px;background:#d97757;color:white' : 'margin-top:8px';
+        p.style.cssText = button ? 'display:block;margin-top:8px;padding:8px 16px;border:0;border-radius:20px;background:' + hex + ';color:white' : 'margin-top:8px';
         if (button) p.onclick = e => e.isTrusted && window.webkit.messageHandlers.ask.postMessage('');
         c.append(p);
         """
-        _ = try? await webView.callAsyncJavaScript(js, arguments: ["text": text, "button": button, "name": name], contentWorld: .defaultClient)
+        _ = try? await webView.callAsyncJavaScript(js, arguments: ["text": text, "button": button, "name": name, "hex": String(format: "#%06x", themeHex[UserDefaults.standard.string(forKey: "theme") ?? "Clay"] ?? 0xd9714f)], contentWorld: .defaultClient)
     }
 
     private static func askGemini(_ query: String, key: String) async -> String {
