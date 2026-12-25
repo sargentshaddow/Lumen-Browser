@@ -1,0 +1,171 @@
+import SwiftUI
+import WebKit
+
+struct Page: Codable, Hashable { var title: String; var url: URL }
+
+@MainActor @Observable
+final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKWebExtensionTab {
+    let id = UUID()
+    let webView: WKWebView
+    let isPrivate: Bool
+    var url: URL?
+    var title = "New tab"
+    @ObservationIgnored weak var browser: Browser?
+
+    init(browser: Browser, isPrivate: Bool) {
+        let config = WKWebViewConfiguration()
+        if isPrivate { config.websiteDataStore = .nonPersistent() }
+        else { config.webExtensionController = browser.extensions }
+        if browser.blockAds, let rules = browser.rules { config.userContentController.add(rules) }
+        webView = WKWebView(frame: .zero, configuration: config)
+        self.isPrivate = isPrivate
+        self.browser = browser
+        super.init()
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.isFindInteractionEnabled = true
+    }
+
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) { url = w.url }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        url = w.url
+        title = w.title ?? "Untitled"
+        if !isPrivate, let url { browser?.record(Page(title: title, url: url)) }
+    }
+    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        w.load(action.request); return nil
+    }
+
+    func webView(for context: WKWebExtensionContext) -> WKWebView? { webView }
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { browser }
+}
+
+@MainActor @Observable
+final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionWindow {
+    var tabs: [Tab] = []
+    var current: Tab!
+    var bookmarks = Browser.load("bookmarks") { didSet { save(bookmarks, "bookmarks") } }
+    var history = Browser.load("history") { didSet { save(history, "history") } }
+    var addons: [WKWebExtensionContext] = []
+    var message: String?
+    var blockAds = true
+    @ObservationIgnored let extensions = WKWebExtensionController()
+    @ObservationIgnored var rules: WKContentRuleList?
+
+    private let folder = URL.documentsDirectory.appending(path: "Extensions")
+
+    override init() {
+        super.init()
+        extensions.delegate = self
+        newTab()
+        Task { await start() }
+    }
+
+    private func start() async {
+        let hosts = ["doubleclick", "googlesyndication", "adservice", "adnxs", "taboola", "outbrain"]
+        let json = "[" + hosts.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"# }
+            .joined(separator: ",") + "]"
+        rules = try? await WKContentRuleListStore.default()
+            .compileContentRuleList(forIdentifier: "ads", encodedContentRuleList: json)
+        if let rules { current.webView.configuration.userContentController.add(rules) }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files { await load(file) }
+    }
+
+    func newTab(isPrivate: Bool = false) {
+        let tab = Tab(browser: self, isPrivate: isPrivate)
+        tabs.append(tab)
+        if !isPrivate { extensions.didOpenTab(tab) }
+        current = tab
+    }
+
+    func close(_ tab: Tab) {
+        tabs.removeAll { $0 === tab }
+        if !tab.isPrivate { extensions.didCloseTab(tab, windowIsClosing: false) }
+        if tabs.isEmpty { newTab() } else if current === tab { current = tabs.last }
+    }
+
+    func go(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        var url: URL?
+        if t.contains("://") { url = URL(string: t) }
+        else if t.contains("."), !t.contains(" ") { url = URL(string: "https://" + t) }
+        if url == nil {
+            var c = URLComponents(string: "https://www.google.com/search")!
+            // udm=14 is Google's plain "Web" results, without the AI Overview
+            c.queryItems = [.init(name: "q", value: t), .init(name: "udm", value: "14")]
+            url = c.url
+        }
+        current.webView.load(URLRequest(url: url!))
+    }
+
+    func record(_ page: Page) { history = Array(([page] + history.filter { $0.url != page.url }).prefix(200)) }
+
+    static func load(_ key: String) -> [Page] {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Page].self, from: $0) } ?? []
+    }
+    private func save(_ pages: [Page], _ key: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(pages), forKey: key)
+    }
+
+    // MARK: Extensions
+
+    var storeID: String? {
+        guard let url = current.url, url.host() == "chromewebstore.google.com" else { return nil }
+        let last = url.lastPathComponent
+        return last.count == 32 ? last : nil
+    }
+
+    func installFromStore(_ id: String) async {
+        let link = "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=140.0&acceptformat=crx3&x=id%3D\(id)%26uc"
+        do {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: link)!)
+            await install(data, name: id)
+        } catch { message = error.localizedDescription }
+    }
+
+    func install(_ data: Data, name: String) async {
+        var zip = data
+        // A .crx is a zip with a header in front: "Cr24", version, header length
+        if data.starts(with: Data("Cr24".utf8)), data.count > 12 {
+            let length = data.dropFirst(8).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+            zip = Data(data.dropFirst(12 + length))
+        }
+        let file = folder.appending(path: name + ".zip")
+        do { try zip.write(to: file) } catch { message = error.localizedDescription; return }
+        if await load(file) { message = "Installed. Reload the page to use it." }
+    }
+
+    @discardableResult
+    private func load(_ file: URL) async -> Bool {
+        do {
+            let ext = try await WKWebExtension(resourceBaseURL: file)
+            let context = WKWebExtensionContext(for: ext)
+            context.uniqueIdentifier = file.lastPathComponent
+            ext.requestedPermissions.forEach { context.setPermissionStatus(.grantedExplicitly, for: $0) }
+            ext.allRequestedMatchPatterns.forEach { context.setPermissionStatus(.grantedExplicitly, for: $0) }
+            try extensions.load(context)
+            addons.append(context)
+            return true
+        } catch {
+            message = "That extension doesn't work on iOS: \(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: file)
+            return false
+        }
+    }
+
+    func remove(_ context: WKWebExtensionContext) {
+        try? extensions.unload(context)
+        addons.removeAll { $0 === context }
+        try? FileManager.default.removeItem(at: folder.appending(path: context.uniqueIdentifier))
+    }
+
+    func webExtensionController(_ c: WKWebExtensionController, openWindowsFor x: WKWebExtensionContext) -> [any WKWebExtensionWindow] { [self] }
+    func webExtensionController(_ c: WKWebExtensionController, focusedWindowFor x: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { self }
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { tabs.filter { !$0.isPrivate } }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { current.isPrivate ? nil : current }
+}

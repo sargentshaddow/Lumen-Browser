@@ -1,0 +1,13 @@
+name: Lumen
+options: {bundleIdPrefix: com.example}
+targets:
+  Lumen:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.4"
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSAppTransportSecurity: {NSAllowsArbitraryLoadsInWebContent: true}

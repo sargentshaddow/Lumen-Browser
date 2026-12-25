@@ -1,0 +1,10 @@
+workflows:
+  ios:
+    name: Unsigned IPA
+    instance_type: mac_mini_m2
+    environment: {xcode: latest}
+    scripts:
+      - brew install xcodegen && xcodegen
+      - xcodebuild -project Lumen.xcodeproj -scheme Lumen -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - mkdir Payload && cp -r build/Build/Products/Release-iphoneos/Lumen.app Payload/ && zip -r Lumen.ipa Payload
+    artifacts: [Lumen.ipa]
