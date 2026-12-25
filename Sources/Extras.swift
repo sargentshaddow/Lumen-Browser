@@ -87,6 +87,6 @@ extension Browser {
 
     var frequent: [Page] {
         let visits = UserDefaults.standard.dictionary(forKey: "visits") as? [String: Int] ?? [:]
-        return Array(history.sorted { visits[$0.url.absoluteString] ?? 0 > visits[$1.url.absoluteString] ?? 0 }.prefix(8))
+        return Array(history.filter { !isSearch($0.url) }.sorted { visits[$0.url.absoluteString] ?? 0 > visits[$1.url.absoluteString] ?? 0 }.prefix(8))
     }
 }

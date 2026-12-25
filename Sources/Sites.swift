@@ -5,6 +5,15 @@ extension Tab {
     // Sites usually name themselves in a meta tag, so no AI (or credit) is needed
     func saveSiteName() async {
         guard !isPrivate, let host = webView.url?.host() else { return }
+        let find = """
+        const all = [...document.querySelectorAll('link[rel*="icon"]:not([rel="mask-icon"])')];
+        const score = l => (l.rel.includes('apple') ? 1000 : 0) + (parseInt(l.getAttribute('sizes')) || 0);
+        return all.sort((a, b) => score(b) - score(a))[0]?.href || '';
+        """
+        if let link = try? await webView.callAsyncJavaScript(find, contentWorld: .defaultClient) as? String,
+           link.hasPrefix("https://") {
+            UserDefaults.standard.set(link, forKey: "icon:" + host)
+        }
         let js = "return document.querySelector('meta[property=\"og:site_name\"], meta[name=\"application-name\"]')?.content || ''"
         guard let name = try? await webView.callAsyncJavaScript(js, contentWorld: .defaultClient) as? String,
               !name.isEmpty else { return }
@@ -24,13 +33,17 @@ struct SiteTile: View {
     let action: () -> Void
     @State private var logo: UIImage?
     @State private var name: String?
+    @AppStorage("tintIcons") private var tinted = true
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Group {
-                    if url.host()?.contains("google.") == true { letter("G") }
-                    else if let logo { Image(uiImage: logo).renderingMode(.template).resizable().scaledToFit().padding(8) }
+                    if let logo {
+                        Image(uiImage: tinted ? cutOut(logo) ?? logo : logo)
+                            .renderingMode(tinted && cutOut(logo) != nil ? .template : .original)
+                            .resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10)).padding(6)
+                    }
                     else { letter(String(siteName(url).prefix(1))) }
                 }
                 .foregroundStyle(.tint).frame(width: 60, height: 60)
@@ -47,10 +60,12 @@ struct SiteTile: View {
     // Asks only the site itself for its icon
     private func load() async -> UIImage? {
         guard let host = url.host() else { return nil }
-        for path in ["apple-touch-icon.png", "favicon.ico"] {
-            if let link = URL(string: "https://\(host)/\(path)"),
+        let declared = UserDefaults.standard.string(forKey: "icon:" + host)
+        let guesses = ["apple-touch-icon.png", "favicon.ico"].map { "https://\(host)/\($0)" }
+        for address in [declared].compactMap({ $0 }) + guesses {
+            if let link = URL(string: address),
                let (data, _) = try? await URLSession.shared.data(from: link),
-               let image = UIImage(data: data) { return cutOut(image) }
+               let image = UIImage(data: data) { return image }
         }
         return nil
     }
@@ -73,7 +88,12 @@ struct SiteTile: View {
             }
             if p[i + 3] > 40 { kept += 1 }
         }
-        // Nothing left to show: use the letter instead
+        // A white symbol inside a coloured badge becomes a see-through hole, not a blob
+        let opaque = stride(from: 0, to: n * n * 4, by: 4).filter { p[$0 + 3] > 200 }
+        let white = opaque.filter { p[$0] > 225 && p[$0 + 1] > 225 && p[$0 + 2] > 225 }
+        if white.count > opaque.count / 33 && white.count < opaque.count * 3 / 5 {
+            for i in white { for c in 0..<4 { p[i + c] = 0 } }
+        }
         guard kept > 200, let result = context.makeImage() else { return nil }
         return UIImage(cgImage: result)
     }

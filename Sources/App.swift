@@ -109,6 +109,9 @@ struct ContentView: View {
                 Button("Add to Lumen", systemImage: "puzzlepiece.extension.fill") { Task { await browser.installFromStore(id) } }
                     .buttonStyle(.borderedProminent)
             }
+            if typing && !text.isEmpty && text != tab.url?.absoluteString {
+                Suggestions(browser: browser, text: text) { choice in typing = false; text = choice; browser.go(choice) }
+            }
             HStack {
                 Image(systemName: tab.isPrivate ? "eyeglasses" : "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search or enter address", text: $text)
@@ -296,6 +299,7 @@ struct SettingsView: View {
     @AppStorage("ads") private var ads = true
     @AppStorage("engine") private var engine = "Google"
     @AppStorage("aiNames") private var aiNames = false
+    @AppStorage("tintIcons") private var tinted = true
     @AppStorage("frequent") private var frequent = true
     @State private var importing = false
     @AppStorage("tools") private var tools = defaultTools
@@ -311,6 +315,7 @@ struct SettingsView: View {
                     Toggle("Often visited sites on home", isOn: $frequent)
                     Button("Import bookmarks (.html)") { importing = true }
                 }
+                Section("Home icons") { Toggle("Theme-coloured icons", isOn: $tinted) }
                 Section("Site names") {
                     Toggle("Short names using Gemini (free)", isOn: $aiNames)
                     if aiNames { SecureField("Google AI Studio key", text: $geminiKey) }
