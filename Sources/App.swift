@@ -169,7 +169,7 @@ struct ContentView: View {
                 Text("Lumen").font(.system(.largeTitle, design: .serif).bold())
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
                     ForEach(browser.bookmarks.prefix(8), id: \.self) { page in
-                        tile(page.title, "bookmark.fill") { browser.go(page.url.absoluteString) }
+                        SiteTile(url: page.url) { browser.go(page.url.absoluteString) }
                     }
                     tile("Add", "plus") { adding = true }
                     tile("Bookmarks", "books.vertical") { screen = .bookmarks }
@@ -178,7 +178,7 @@ struct ContentView: View {
                 if showFrequent && !browser.frequent.isEmpty {
                     Text("Often visited").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
-                        ForEach(browser.frequent, id: \.self) { page in tile(page.title, "globe") { browser.go(page.url.absoluteString) } }
+                        ForEach(browser.frequent, id: \.self) { page in SiteTile(url: page.url) { browser.go(page.url.absoluteString) } }
                     }
                 }
             }.padding()
@@ -295,6 +295,7 @@ struct SettingsView: View {
     @AppStorage("auto") private var auto = false
     @AppStorage("ads") private var ads = true
     @AppStorage("engine") private var engine = "Google"
+    @AppStorage("aiNames") private var aiNames = false
     @AppStorage("frequent") private var frequent = true
     @State private var importing = false
     @AppStorage("tools") private var tools = defaultTools
@@ -309,6 +310,10 @@ struct SettingsView: View {
                     Picker("Search engine", selection: $engine) { ForEach(engines.keys.sorted(), id: \.self) { Text($0) } }
                     Toggle("Often visited sites on home", isOn: $frequent)
                     Button("Import bookmarks (.html)") { importing = true }
+                }
+                Section("Site names") {
+                    Toggle("Short names using Gemini (free)", isOn: $aiNames)
+                    if aiNames { SecureField("Google AI Studio key", text: $geminiKey) }
                 }
                 Section("Toolbar") { NavigationLink("Customise buttons") { ToolbarSettings(tools: $tools) } }
                 Section("AI overview") {

@@ -47,6 +47,7 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
     }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         Task { await showOverview() }
+        Task { await saveSiteName() }
         if !isPrivate, let url { browser?.record(Page(title: title, url: url)) }
     }
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration,
