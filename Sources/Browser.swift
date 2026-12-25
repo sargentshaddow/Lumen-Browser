@@ -4,12 +4,15 @@ import WebKit
 struct Page: Codable, Hashable { var title: String; var url: URL }
 
 @MainActor @Observable
-final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKWebExtensionTab {
+final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKWebExtensionTab, WKScriptMessageHandler {
     let id = UUID()
     let webView: WKWebView
     let isPrivate: Bool
     var url: URL?
     var title = "New tab"
+    var home = true
+    var shot: UIImage?
+    @ObservationIgnored private var watches: [NSKeyValueObservation] = []
     @ObservationIgnored weak var browser: Browser?
 
     init(browser: Browser, isPrivate: Bool) {
@@ -25,18 +28,26 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.isFindInteractionEnabled = true
+        config.userContentController.add(self, contentWorld: .defaultClient, name: "ask")
+        // The Web Store changes pages without reloading, so watch the address directly
+        watches = [webView.observe(\.url) { [weak self] w, _ in MainActor.assumeIsolated { self?.url = w.url } },
+                   webView.observe(\.title) { [weak self] w, _ in MainActor.assumeIsolated { self?.title = w.title ?? "" } }]
     }
 
-    func webView(_ w: WKWebView, didCommit n: WKNavigation!) { url = w.url }
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-        url = w.url
-        title = w.title ?? "Untitled"
+        func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        Task { await showOverview() }
         if !isPrivate, let url { browser?.record(Page(title: title, url: url)) }
     }
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         w.load(action.request); return nil
     }
+
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        Task { await showOverview(ask: true) }
+    }
+    func url(for context: WKWebExtensionContext) -> URL? { webView.url }
+    func title(for context: WKWebExtensionContext) -> String? { webView.title }
 
     func webView(for context: WKWebExtensionContext) -> WKWebView? { webView }
     func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { browser }
@@ -45,12 +56,13 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
 @MainActor @Observable
 final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionWindow {
     var tabs: [Tab] = []
-    var current: Tab!
+    var current: Tab! { didSet { if let current, !current.isPrivate { extensions.didActivateTab(current, previousActiveTab: oldValue) } } }
+    var popup: Popup?
     var bookmarks = Browser.load("bookmarks") { didSet { save(bookmarks, "bookmarks") } }
     var history = Browser.load("history") { didSet { save(history, "history") } }
     var addons: [WKWebExtensionContext] = []
     var message: String?
-    var blockAds = true
+    var blockAds: Bool { UserDefaults.standard.object(forKey: "ads") as? Bool ?? true }
     @ObservationIgnored let extensions = WKWebExtensionController()
     @ObservationIgnored var rules: WKContentRuleList?
 
@@ -69,7 +81,7 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
             .joined(separator: ",") + "]"
         rules = try? await WKContentRuleListStore.default()
             .compileContentRuleList(forIdentifier: "ads", encodedContentRuleList: json)
-        if let rules { current.webView.configuration.userContentController.add(rules) }
+        if blockAds, let rules { current.webView.configuration.userContentController.add(rules) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for file in files { await load(file) }
@@ -100,6 +112,7 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
             c.queryItems = [.init(name: "q", value: t), .init(name: "udm", value: "14")]
             url = c.url
         }
+        current.home = false
         current.webView.load(URLRequest(url: url!))
     }
 
@@ -162,6 +175,12 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
         try? extensions.unload(context)
         addons.removeAll { $0 === context }
         try? FileManager.default.removeItem(at: folder.appending(path: context.uniqueIdentifier))
+    }
+
+    func webExtensionController(_ c: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
+                                for x: WKWebExtensionContext, completionHandler: @escaping (Error?) -> Void) {
+        if let vc = action.popupViewController { popup = Popup(controller: vc) }
+        completionHandler(nil)
     }
 
     func webExtensionController(_ c: WKWebExtensionController, openWindowsFor x: WKWebExtensionContext) -> [any WKWebExtensionWindow] { [self] }
