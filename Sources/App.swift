@@ -2,7 +2,17 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 
-let themes: [String: Color] = ["Clay": .orange, "Ocean": .blue, "Forest": .green, "Grape": .purple, "Rose": .pink]
+func rgb(_ h: UInt) -> Color {
+    Color(red: Double(h >> 16) / 255, green: Double(h >> 8 & 255) / 255, blue: Double(h & 255) / 255)
+}
+let themes: [String: Color] = ["Clay": rgb(0xd9714f), "Ocean": rgb(0x1e6fd9), "Forest": rgb(0x2e8b57), "Grape": rgb(0x7b4fd6),
+    "Rose": rgb(0xe0527e), "Sunset": rgb(0xf07b2c), "Midnight": rgb(0x5661b3), "Gold": rgb(0xc99a14),
+    "Teal": rgb(0x139c9c), "Crimson": rgb(0xc42b3a)]
+
+let toolSymbols = ["back": "chevron.backward", "forward": "chevron.forward", "home": "house", "tabs": "square.on.square",
+    "menu": "ellipsis", "bookmarks": "books.vertical", "history": "clock", "extensions": "puzzlepiece.extension",
+    "newtab": "plus", "reload": "arrow.clockwise"]
+let defaultTools = "back,forward,home,tabs,menu"
 
 @main struct LumenApp: App {
     @AppStorage("theme") private var theme = "Clay"
@@ -28,22 +38,30 @@ struct Popup: UIViewControllerRepresentable, Identifiable {
     func updateUIViewController(_ c: UIViewController, context: Context) {}
 }
 
-enum Screen: String, Identifiable { case tabs, menu, settings, bookmarks, history; var id: String { rawValue } }
+enum Screen: String, Identifiable { case tabs, menu, settings, bookmarks, history, extensions; var id: String { rawValue } }
 
 struct ContentView: View {
     @State private var browser = Browser()
     @State private var text = ""
     @State private var screen: Screen?
     @State private var importing = false
+    @AppStorage("tools") private var tools = defaultTools
     @AppStorage("theme") private var theme = "Clay"
     @FocusState private var typing: Bool
+    @Environment(\.colorScheme) private var scheme
     private var tab: Tab { browser.current }
 
     var body: some View {
         Group {
-            if tab.home { home } else { Web(view: tab.webView).id(tab.id) }
+            if tab.home && tab.isPrivate { privateHome } else if tab.home { home } else { Web(view: tab.webView).id(tab.id) }
         }
-        .safeAreaInset(edge: .bottom) { bar }
+        .safeAreaInset(edge: .bottom) { bar.environment(\.colorScheme, tab.isPrivate ? .dark : scheme) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if tab.isPrivate {
+                Label("PRIVATE TAB", systemImage: "eyeglasses").font(.caption.bold()).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(6).background(rgb(0x4b2a86))
+            }
+        }
         .onChange(of: tab.url) { if !typing { text = tab.url?.absoluteString ?? "" } }
         .onChange(of: tab.id) { text = tab.home ? "" : tab.url?.absoluteString ?? "" }
         .sheet(item: $screen) { s in
@@ -53,15 +71,20 @@ struct ContentView: View {
             case .settings: SettingsView(browser: browser)
             case .bookmarks: pages("Bookmarks")
             case .history: pages("History")
+            case .extensions: ExtensionsView(browser: browser) { screen = nil; importing = true }
             }
         }
-        .sheet(item: $browser.popup) { $0 }
+        .sheet(item: Binding(get: { screen == nil ? browser.popup : nil }, set: { browser.popup = $0 })) { $0 }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.zip, UTType(filenameExtension: "crx")!]) { result in
             guard let url = try? result.get(), url.startAccessingSecurityScopedResource() else { return }
             defer { url.stopAccessingSecurityScopedResource() }
             guard let data = try? Data(contentsOf: url) else { return }
             Task { await browser.install(data, name: url.deletingPathExtension().lastPathComponent) }
         }
+        .alert("Allow this extension?", isPresented: Binding(get: { browser.pending != nil }, set: { _ in })) {
+            Button("Allow") { browser.allowPending() }
+            Button("Cancel", role: .cancel) { browser.pending = nil }
+        } message: { Text(browser.pendingAccess) }
         .alert(browser.message ?? "", isPresented: Binding(get: { browser.message != nil }, set: { _ in browser.message = nil })) {}
     }
 
@@ -76,24 +99,48 @@ struct ContentView: View {
                 TextField("Search or enter address", text: $text)
                     .keyboardType(.webSearch).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($typing).onSubmit { browser.go(text) }
-                if !tab.home { Button { tab.webView.reload() } label: { Image(systemName: "arrow.clockwise") } }
+                if !tab.home {
+                    Button { browser.toggleBookmark() } label: { Image(systemName: browser.bookmarked ? "star.fill" : "star") }
+                    Button { screen = .extensions } label: { Image(systemName: "puzzlepiece.extension") }
+                    Button { tab.webView.reload() } label: { Image(systemName: "arrow.clockwise") }
+                }
             }
             .padding(12).background(.quaternary, in: Capsule())
             HStack {
-                icon("chevron.backward") { tab.webView.goBack() }
-                icon("chevron.forward") { tab.webView.goForward() }
-                icon("house") { tab.home = true; text = "" }
-                icon("square.on.square") {
-                    Task { if !tab.home { tab.shot = try? await tab.webView.takeSnapshot(configuration: nil) }; screen = .tabs }
+                ForEach(tools.split(separator: ",").map(String.init), id: \.self) { tool in
+                    icon(toolSymbols[tool] ?? "questionmark") { run(tool) }
                 }
-                icon("ellipsis") { screen = .menu }
             }
         }
-        .padding(.horizontal).padding(.vertical, 8).background(.bar)
+        .padding(.horizontal).padding(.vertical, 8)
+        .background(tab.isPrivate ? AnyShapeStyle(rgb(0x2a174d)) : AnyShapeStyle(.bar))
+    }
+
+    private func run(_ tool: String) {
+        switch tool {
+        case "back": tab.webView.goBack()
+        case "forward": tab.webView.goForward()
+        case "home": tab.home = true; text = ""
+        case "reload": tab.webView.reload()
+        case "newtab": browser.newTab()
+        case "tabs": Task { if !tab.home { tab.shot = try? await tab.webView.takeSnapshot(configuration: nil) }; screen = .tabs }
+        default: screen = Screen(rawValue: tool)
+        }
     }
 
     private func icon(_ name: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: name).font(.title3.weight(.medium)).frame(maxWidth: .infinity, minHeight: 36) }
+    }
+
+    private var privateHome: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "eyeglasses").font(.system(size: 64))
+            Text("You're in private mode").font(.title2.bold())
+            Text("History and cookies from these tabs aren't kept. Websites, your internet provider and your network can still see your activity.")
+                .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.7))
+        }
+        .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(.white).background(rgb(0x160b2b))
     }
 
     private var home: some View {
@@ -162,6 +209,7 @@ struct ContentView: View {
                     screen = nil
                     Task { try? await Task.sleep(for: .seconds(0.6)); importing = true }
                 }
+                tile("Extensions", "puzzlepiece.extension") { screen = .extensions }
                 tile("Settings", "gearshape") { screen = .settings }
             }.padding()
             if let url = tab.url, !tab.home { ShareLink("Share page", item: url) }
@@ -188,7 +236,9 @@ struct TabCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(tab.home ? "Home" : tab.title).font(.headline).lineLimit(1).padding(12)
+            Text((tab.isPrivate ? "🕶 Private · " : "") + (tab.home ? "Home" : tab.title)).font(.headline).lineLimit(1)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(tab.isPrivate ? .white : .primary).background(tab.isPrivate ? rgb(0x4b2a86) : .clear)
             Color.clear.overlay(alignment: .top) {
                 if let shot = tab.shot, !tab.home { Image(uiImage: shot).resizable().scaledToFill() }
                 else { Image(systemName: "sparkle").font(.largeTitle).padding(40) }
@@ -207,41 +257,112 @@ struct SettingsView: View {
     let browser: Browser
     @AppStorage("theme") private var theme = "Clay"
     @AppStorage("look") private var look = "System"
-    @AppStorage("apiKey") private var key = ""
+    @State private var key = Keychain.get("apiKey")
     @AppStorage("auto") private var auto = false
     @AppStorage("ads") private var ads = true
+    @AppStorage("tools") private var tools = defaultTools
+    @AppStorage("provider") private var provider = "Claude"
+    @State private var geminiKey = Keychain.get("geminiKey")
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Appearance") {
                     Picker("Mode", selection: $look) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) } }
-                    Picker("Theme", selection: $theme) { ForEach(themes.keys.sorted(), id: \.self) { Text($0) } }
+                    Picker("Theme and app icon", selection: $theme) {
+                        ForEach(themes.keys.sorted(), id: \.self) { name in
+                            Label(name, systemImage: "circle.fill").tint(themes[name])
+                        }
+                    }.pickerStyle(.inline)
                 }
-                Section("App icon") {
-                    ForEach(["Default", "Midnight", "Ocean", "Sunset"], id: \.self) { name in
-                        Button(name) { UIApplication.shared.setAlternateIconName(name == "Default" ? nil : name) }
+                Section("Toolbar") { NavigationLink("Customise buttons") { ToolbarSettings(tools: $tools) } }
+                Section("AI overview") {
+                    Picker("Provider", selection: $provider) { Text("Claude").tag("Claude"); Text("Google Gemini").tag("Gemini") }
+                    if provider == "Gemini" {
+                        SecureField("Google AI Studio key", text: $geminiKey)
+                        Link("Get a free key", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                    } else {
+                        SecureField("Claude API key", text: $key)
                     }
-                }
-                Section("Claude") {
-                    SecureField("API key", text: $key)
-                    Toggle("Show overviews automatically (uses credit)", isOn: $auto)
+                    Toggle("Show overviews automatically", isOn: $auto)
                 }
                 Section("Privacy") {
                     Toggle("Block ads (new tabs)", isOn: $ads)
-                    Button("Clear history", role: .destructive) { browser.history = [] }
-                }
-                Section("Extensions") {
-                    if browser.addons.isEmpty { Text("None installed") }
-                    ForEach(browser.addons, id: \.uniqueIdentifier) { addon in
-                        Button(addon.webExtension.displayName ?? "Extension") {
-                            if !browser.current.isPrivate { addon.performAction(for: browser.current) }
-                        }
-                        .swipeActions { Button("Remove", role: .destructive) { browser.remove(addon) } }
+                    Button("Clear history, cookies and site data", role: .destructive) {
+                        browser.history = []
+                        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
                     }
                 }
             }.navigationTitle("Settings")
         }
+        .onChange(of: key) { Keychain.set("apiKey", key) }
+        .onChange(of: geminiKey) { Keychain.set("geminiKey", geminiKey) }
+        .onChange(of: theme) { UIApplication.shared.setAlternateIconName(theme == "Clay" ? nil : theme) }
+    }
+}
+
+struct ToolbarSettings: View {
+    @Binding var tools: String
+    private var on: [String] { tools.split(separator: ",").map(String.init) }
+
+    var body: some View {
+        List {
+            Section("Shown (drag to reorder, swipe to remove)") {
+                ForEach(on, id: \.self) { t in
+                    Label(t.capitalized, systemImage: toolSymbols[t] ?? "questionmark").deleteDisabled(t == "menu")
+                }
+                .onMove { from, to in var list = on; list.move(fromOffsets: from, toOffset: to); tools = list.joined(separator: ",") }
+                .onDelete { var list = on; list.remove(atOffsets: $0); tools = list.joined(separator: ",") }
+            }
+            Section("Add") {
+                ForEach(toolSymbols.keys.sorted().filter { !on.contains($0) }, id: \.self) { t in
+                    Button(t.capitalized, systemImage: toolSymbols[t]!) { if on.count < 7 { tools += "," + t } }
+                }
+            }
+        }
+        .navigationTitle("Toolbar").toolbar { EditButton() }
+    }
+}
+
+struct ExtensionsView: View {
+    let browser: Browser
+    let addFile: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Installed") {
+                    if browser.addons.isEmpty { Text("No extensions yet").foregroundStyle(.secondary) }
+                    ForEach(browser.addons, id: \.uniqueIdentifier) { x in
+                        let on = !browser.off.contains(x.uniqueIdentifier)
+                        HStack(spacing: 12) {
+                            Button {
+                                if on, !browser.current.isPrivate { x.performAction(for: browser.current) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if let image = x.webExtension.icon(for: CGSize(width: 40, height: 40)) {
+                                        Image(uiImage: image).resizable().frame(width: 40, height: 40)
+                                    } else { Image(systemName: "puzzlepiece.extension.fill").font(.title).frame(width: 40) }
+                                    VStack(alignment: .leading) {
+                                        Text(x.webExtension.displayName ?? "Extension").foregroundStyle(.primary)
+                                        Text(x.webExtension.displayDescription ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                            Spacer()
+                            Toggle("", isOn: Binding(get: { on }, set: { browser.enable(x, $0) })).labelsHidden()
+                        }
+                        .swipeActions { Button("Remove", role: .destructive) { browser.remove(x) } }
+                    }
+                }
+                Section("Get more") {
+                    Button("Chrome Web Store", systemImage: "bag") { browser.go("https://chromewebstore.google.com"); dismiss() }
+                    Button("Install from file", systemImage: "doc.badge.plus", action: addFile)
+                }
+            }.navigationTitle("Extensions")
+        }
+        .presentationDetents([.medium, .large])
         .sheet(item: Binding(get: { browser.popup }, set: { browser.popup = $0 })) { $0 }
     }
 }

@@ -17,6 +17,8 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
 
     init(browser: Browser, isPrivate: Bool) {
         let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.preferredHTTPSNavigationPolicy = .errorOnFailure
+        config.preferences.isFraudulentWebsiteWarningEnabled = true
         if isPrivate { config.websiteDataStore = .nonPersistent() }
         else { config.webExtensionController = browser.extensions }
         if browser.blockAds, let rules = browser.rules { config.userContentController.add(rules) }
@@ -43,6 +45,9 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
         w.load(action.request); return nil
     }
 
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { browser?.message = "Couldn't open that page securely. \(error.localizedDescription)" }
+    }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         Task { await showOverview(ask: true) }
     }
@@ -58,10 +63,12 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
     var tabs: [Tab] = []
     var current: Tab! { didSet { if let current, !current.isPrivate { extensions.didActivateTab(current, previousActiveTab: oldValue) } } }
     var popup: Popup?
+    var pending: (context: WKWebExtensionContext, temp: URL)?
     var bookmarks = Browser.load("bookmarks") { didSet { save(bookmarks, "bookmarks") } }
     var history = Browser.load("history") { didSet { save(history, "history") } }
     var addons: [WKWebExtensionContext] = []
     var message: String?
+    var off = Set(UserDefaults.standard.stringArray(forKey: "off") ?? [])
     var blockAds: Bool { UserDefaults.standard.object(forKey: "ads") as? Bool ?? true }
     @ObservationIgnored let extensions = WKWebExtensionController()
     @ObservationIgnored var rules: WKContentRuleList?
@@ -71,6 +78,12 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
     override init() {
         super.init()
         extensions.delegate = self
+        for name in ["apiKey", "geminiKey"] {
+            if let old = UserDefaults.standard.string(forKey: name) {
+                Keychain.set(name, old)
+                UserDefaults.standard.removeObject(forKey: name)
+            }
+        }
         newTab()
         Task { await start() }
     }
@@ -148,9 +161,29 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
             let length = data.dropFirst(8).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
             zip = Data(data.dropFirst(12 + length))
         }
-        let file = folder.appending(path: name + ".zip")
-        do { try zip.write(to: file) } catch { message = error.localizedDescription; return }
-        if await load(file) { message = "Installed. Reload the page to use it." }
+        // Kept outside the extensions folder until you allow it
+        let temp = URL.temporaryDirectory.appending(path: name + ".zip")
+        do {
+            try zip.write(to: temp)
+            let ext = try await WKWebExtension(resourceBaseURL: temp)
+            pending = (WKWebExtensionContext(for: ext), temp)
+        } catch { message = "That extension doesn't work on iOS: \(error.localizedDescription)" }
+    }
+
+    var pendingAccess: String {
+        guard let ext = pending?.context.webExtension else { return "" }
+        let sites = ext.allRequestedMatchPatterns.map(\.string).sorted().joined(separator: ", ")
+        let powers = ext.requestedPermissions.map(\.rawValue).sorted().joined(separator: ", ")
+        return "\(ext.displayName ?? "This extension")\nWebsites: \(sites.isEmpty ? "none" : sites)\nPermissions: \(powers.isEmpty ? "none" : powers)"
+    }
+
+    func allowPending() {
+        guard let temp = pending?.temp else { return }
+        pending = nil
+        let file = folder.appending(path: temp.lastPathComponent)
+        try? FileManager.default.removeItem(at: file)
+        do { try FileManager.default.moveItem(at: temp, to: file) } catch { message = error.localizedDescription; return }
+        Task { if await load(file) { message = "Installed. Reload the page to use it." } }
     }
 
     @discardableResult
@@ -161,7 +194,7 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
             context.uniqueIdentifier = file.lastPathComponent
             ext.requestedPermissions.forEach { context.setPermissionStatus(.grantedExplicitly, for: $0) }
             ext.allRequestedMatchPatterns.forEach { context.setPermissionStatus(.grantedExplicitly, for: $0) }
-            try extensions.load(context)
+            if !off.contains(context.uniqueIdentifier) { try extensions.load(context) }
             addons.append(context)
             return true
         } catch {
@@ -169,6 +202,19 @@ final class Browser: NSObject, WKWebExtensionControllerDelegate, WKWebExtensionW
             try? FileManager.default.removeItem(at: file)
             return false
         }
+    }
+
+    func enable(_ x: WKWebExtensionContext, _ on: Bool) {
+        if on { off.remove(x.uniqueIdentifier); try? extensions.load(x) }
+        else { off.insert(x.uniqueIdentifier); try? extensions.unload(x) }
+        UserDefaults.standard.set(Array(off), forKey: "off")
+    }
+
+    var bookmarked: Bool { bookmarks.contains { $0.url == current.url } }
+    func toggleBookmark() {
+        guard !current.home, let url = current.url else { return }
+        if bookmarked { bookmarks.removeAll { $0.url == url } }
+        else { bookmarks.append(Page(title: current.title, url: url)) }
     }
 
     func remove(_ context: WKWebExtensionContext) {

@@ -14,4 +14,3 @@ targets:
       path: Info.plist
       properties:
         UILaunchScreen: {}
-        NSAppTransportSecurity: {NSAllowsArbitraryLoadsInWebContent: true}
