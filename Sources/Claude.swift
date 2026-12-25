@@ -1,37 +1,40 @@
-import SwiftUI
+import WebKit
 
-struct ClaudeCard: View {
-    let query: String
-    @AppStorage("apiKey") private var key = ""
-    @State private var answer = ""
-    @State private var busy = false
+extension Tab {
+    // Puts Claude's card at the top of Google results, where the AI Overview usually sits
+    func showOverview(ask: Bool = false) async {
+        guard let url = webView.url, url.host()?.contains("google.") == true, url.path == "/search",
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "q" })?.value else { return }
+        let key = UserDefaults.standard.string(forKey: "apiKey") ?? ""
+        let auto = UserDefaults.standard.bool(forKey: "auto")
+        if key.isEmpty { await draw("Add your Claude API key in Lumen's Settings to get overviews here.", button: false); return }
+        guard ask || auto else { await draw("", button: true); return }
+        await draw("Thinking…", button: false)
+        let answer = await Self.ask(query, key: key)
+        if webView.url == url { await draw(answer, button: false) }
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Claude overview", systemImage: "sparkles").font(.headline)
-            if !answer.isEmpty {
-                ScrollView { Text(LocalizedStringKey(answer)).textSelection(.enabled) }.frame(maxHeight: 180)
-            } else if busy {
-                ProgressView()
-            } else if key.isEmpty {
-                Link("Ask in claude.ai (or add an API key in the menu)", destination: claudeLink)
-            } else {
-                Button("Get overview") { Task { await ask() } }
-            }
+    private func draw(_ text: String, button: Bool) async {
+        let js = """
+        let c = document.getElementById('lumen');
+        if (!c) {
+          c = document.createElement('div'); c.id = 'lumen';
+          const at = document.getElementById('rcnt') || document.getElementById('main') || document.body;
+          at.prepend(c);
         }
-        .padding().frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.12))
+        c.style.cssText = 'margin:12px;padding:16px;border-radius:18px;border:1px solid #d9775766;background:#d9775718;font:16px/1.5 -apple-system;white-space:pre-wrap';
+        c.textContent = '✳︎ Claude overview';
+        const p = document.createElement(button ? 'button' : 'div');
+        p.textContent = button ? 'Show overview' : text;
+        p.style.cssText = button ? 'display:block;margin-top:8px;padding:8px 16px;border:0;border-radius:20px;background:#d97757;color:white' : 'margin-top:8px';
+        if (button) p.onclick = () => window.webkit.messageHandlers.ask.postMessage('');
+        c.append(p);
+        """
+        _ = try? await webView.callAsyncJavaScript(js, arguments: ["text": text, "button": button], contentWorld: .defaultClient)
     }
 
-    private var claudeLink: URL {
-        var c = URLComponents(string: "https://claude.ai/new")!
-        c.queryItems = [.init(name: "q", value: query)]
-        return c.url!
-    }
-
-    private func ask() async {
-        busy = true
-        defer { busy = false }
+    private static func ask(_ query: String, key: String) async -> String {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
         request.setValue(key, forHTTPHeaderField: "x-api-key")
@@ -39,13 +42,13 @@ struct ClaudeCard: View {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
             "model": "claude-haiku-5-5", "max_tokens": 1000,
-            "system": "Give a short search overview in under 120 words. Say when you're unsure or the facts may have changed.",
+            "system": "Give a search overview in under 100 words, plain text. Say when you're unsure or facts may have changed.",
             "messages": [["role": "user", "content": query]]
         ])
         struct Reply: Decodable { struct Block: Decodable { let text: String? }; let content: [Block] }
-        do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            answer = try JSONDecoder().decode(Reply.self, from: data).content.compactMap(\.text).joined()
-        } catch { answer = "Couldn't get an overview. Check your API key, credit and connection." }
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let reply = try? JSONDecoder().decode(Reply.self, from: data)
+        else { return "Couldn't get an overview. Check your key, credit and connection." }
+        return reply.content.compactMap(\.text).joined()
     }
 }
