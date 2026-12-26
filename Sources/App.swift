@@ -52,6 +52,7 @@ struct ContentView: View {
     @AppStorage("tools") private var tools = defaultTools
     @AppStorage("theme") private var theme = "Clay"
     @FocusState private var typing: Bool
+    @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
     private var tab: Tab { browser.current }
 
@@ -74,6 +75,8 @@ struct ContentView: View {
             browser.newTab()
             browser.go(target)
         }
+        .task { _ = await lumenSync(browser) }
+        .onChange(of: phase) { Task { _ = await lumenSync(browser) } }
         .onChange(of: typing) {
             // Tapping the address bar highlights everything, ready to replace
             if typing { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -334,6 +337,7 @@ struct SettingsView: View {
                     Toggle("Short names using Gemini (free)", isOn: $aiNames)
                     if aiNames { SecureField("Google AI Studio key", text: $geminiKey) }
                 }
+                SyncSection(browser: browser)
                 Section("Toolbar") { NavigationLink("Customise buttons") { ToolbarSettings(tools: $tools) } }
                 Section("AI overview") {
                     Picker("Provider", selection: $provider) { Text("Claude").tag("Claude"); Text("Google Gemini").tag("Gemini") }
