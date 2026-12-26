@@ -14,12 +14,18 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
     var shot: UIImage?
     @ObservationIgnored private var watches: [NSKeyValueObservation] = []
     @ObservationIgnored weak var browser: Browser?
+    @ObservationIgnored weak var opener: Tab?
 
-    init(browser: Browser, isPrivate: Bool) {
-        let config = WKWebViewConfiguration()
+    init(browser: Browser, isPrivate: Bool, popup: WKWebViewConfiguration? = nil) {
+        let config = popup ?? WKWebViewConfiguration()
+        // A popup shares its opener's controller, so give it its own before adding handlers
+        if popup != nil { config.userContentController = WKUserContentController() }
+        // Without this some sites treat the app as an unknown browser
+        config.applicationNameForUserAgent = "Version/26.0 Mobile/15E148 Safari/604.1"
         config.defaultWebpagePreferences.preferredHTTPSNavigationPolicy = .errorOnFailure
         config.preferences.isFraudulentWebsiteWarningEnabled = true
-        if isPrivate { config.websiteDataStore = .nonPersistent() }
+        if popup != nil {}
+        else if isPrivate { config.websiteDataStore = .nonPersistent() }
         else { config.webExtensionController = browser.extensions }
         if browser.blockAds, let rules = browser.rules { config.userContentController.add(rules) }
         webView = WKWebView(frame: .zero, configuration: config)
@@ -52,7 +58,19 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKW
     }
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        w.load(action.request); return nil
+        guard let browser else { return nil }
+        let tab = Tab(browser: browser, isPrivate: isPrivate, popup: c)
+        tab.opener = self
+        tab.home = false
+        browser.tabs.append(tab)
+        if !isPrivate { browser.extensions.didOpenTab(tab) }
+        browser.current = tab
+        return tab.webView
+    }
+    func webViewDidClose(_ w: WKWebView) {
+        let back = opener
+        browser?.close(self)
+        if let back, browser?.tabs.contains(where: { $0 === back }) == true { browser?.current = back }
     }
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError error: Error) {

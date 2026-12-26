@@ -32,6 +32,7 @@ struct SiteTile: View {
     let url: URL
     let action: () -> Void
     @State private var logo: UIImage?
+    @State private var cut: UIImage?
     @State private var name: String?
     @AppStorage("tintIcons") private var tinted = true
 
@@ -40,8 +41,8 @@ struct SiteTile: View {
             VStack(spacing: 6) {
                 Group {
                     if let logo {
-                        Image(uiImage: tinted ? cutOut(logo) ?? logo : logo)
-                            .renderingMode(tinted && cutOut(logo) != nil ? .template : .original)
+                        Image(uiImage: tinted ? cut ?? logo : logo)
+                            .renderingMode(tinted && cut != nil ? .template : .original)
                             .resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10)).padding(6)
                     }
                     else { letter(String(siteName(url).prefix(1))) }
@@ -50,7 +51,7 @@ struct SiteTile: View {
                 Text(name ?? siteName(url)).font(.caption).lineLimit(1).foregroundStyle(.primary)
             }
         }
-        .task(id: url) { logo = await load(); name = await shortName(url) }
+        .task(id: url) { logo = await load(); cut = logo.flatMap(cutOut); name = await shortName(url) }
     }
 
     private func letter(_ text: String) -> some View {

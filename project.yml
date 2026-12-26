@@ -14,3 +14,4 @@ targets:
       path: Info.plist
       properties:
         UILaunchScreen: {}
+        CFBundleURLTypes: [{CFBundleURLName: lumen, CFBundleURLSchemes: [lumen]}]

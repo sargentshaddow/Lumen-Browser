@@ -66,6 +66,20 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity).padding(6).background(rgb(0x4b2a86))
             }
         }
+        .onOpenURL { link in
+            // lumen://open?url=... from the "Open in Lumen" shortcut; web addresses only
+            guard let target = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+                  target.lowercased().hasPrefix("https://") || target.lowercased().hasPrefix("http://") else { return }
+            screen = nil
+            browser.newTab()
+            browser.go(target)
+        }
+        .onChange(of: typing) {
+            // Tapping the address bar highlights everything, ready to replace
+            if typing { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+            } }
+        }
         .onChange(of: tab.url) { if !typing { text = tab.url?.absoluteString ?? "" } }
         .onChange(of: tab.id) { text = tab.home ? "" : tab.url?.absoluteString ?? "" }
         .alert("Add bookmark", isPresented: $adding) {

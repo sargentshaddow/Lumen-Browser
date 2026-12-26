@@ -53,7 +53,8 @@ struct Suggestions: View {
     }
 }
 
+private let searchHosts = Set(engines.values.compactMap { URL(string: $0 + "x")?.host() } + ["www.google.com.au"])
+
 func isSearch(_ url: URL) -> Bool {
-    let hosts = engines.values.compactMap { URL(string: $0 + "x")?.host() } + ["www.google.com.au"]
-    return hosts.contains(url.host() ?? "") && (url.query()?.contains("q=") ?? false)
+    return searchHosts.contains(url.host() ?? "") && (url.query()?.contains("q=") ?? false)
 }
